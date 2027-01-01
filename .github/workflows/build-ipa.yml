@@ -1,0 +1,95 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: |
+          xcodegen generate
+          xcodebuild -list -project PetWidget.xcodeproj
+
+      - name: Archive (no codesign)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project PetWidget.xcodeproj \
+            -scheme PetWidget \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/PetWidget.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build.log | tail -n 40
+
+      - name: Package IPA
+        run: |
+          set -e
+          APP=$(find build/PetWidget.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -n 1)
+          echo "app: $APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          ls -R out/Payload | head -n 40
+          test -d "out/Payload/$(basename "$APP")/PlugIns" && echo "appex embedded: OK" || (echo "appex missing" && exit 1)
+          cd out && zip -qry PetWidget-unsigned.ipa Payload && cd ..
+          ls -lh out/PetWidget-unsigned.ipa
+          unzip -l out/PetWidget-unsigned.ipa | head -n 30
+
+      - name: Upload to release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view unsigned-latest >/dev/null 2>&1 || gh release create unsigned-latest --title "unsigned build" --notes "latest unsigned IPA"
+          gh release upload unsigned-latest out/PetWidget-unsigned.ipa --clobber
+
+      - name: Upload artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PetWidget-unsigned-ipa
+          path: out/PetWidget-unsigned.ipa
+
+      - name: Write build log to ci-logs branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/ci
+          {
+            echo "# build log"; echo; echo "status: ${{ job.status }}"; echo
+            echo '## errors'; echo '```'
+            grep -nE "error:|fatal error|Spec validation error|The following build commands failed|BUILD FAILED" build.log | head -n 60 || true
+            echo '```'
+            echo '## tail'; echo '```'
+            tail -n 60 build.log || true
+            echo '```'
+          } > /tmp/ci/build-log.md
+          cd "$GITHUB_WORKSPACE"
+          git config user.name github-actions
+          git config user.email actions@github.com
+          git checkout --orphan ci-logs
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          mkdir -p ci && cp /tmp/ci/build-log.md ci/build-log.md
+          git add -f ci/build-log.md
+          git commit -m "ci log" >/dev/null 2>&1 || true
+          git push -f origin ci-logs
