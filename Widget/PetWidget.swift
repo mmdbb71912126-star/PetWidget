@@ -2,9 +2,10 @@
 //  PetWidget.swift
 //  PetWidgetExtension
 //
-//  主屏幕组件：只支持 .systemExtraLarge（iPad 最大尺寸）。
+//  iPad 主屏幕组件，只支持 .systemExtraLarge（iPad 最大尺寸）。
 //
 
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -16,7 +17,7 @@ struct PetEntry: TimelineEntry {
 struct PetProvider: TimelineProvider {
 
     func placeholder(in context: Context) -> PetEntry {
-        PetEntry(date: Date(), state: .initial)
+        PetEntry(date: Date(), state: PetState())
     }
 
     func getSnapshot(in context: Context, completion: @escaping (PetEntry) -> Void) {
@@ -25,7 +26,6 @@ struct PetProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<PetEntry>) -> Void) {
         let entry = PetEntry(date: Date(), state: PetStore.shared.load())
-        // 兜底刷新：按钮与主 App 都会主动 reloadAllTimelines()
         let next = Date().addingTimeInterval(300)
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -33,76 +33,83 @@ struct PetProvider: TimelineProvider {
 
 struct PetHomeWidget: Widget {
 
+    let kind: String = "PetHomeWidget"
+
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "PetHomeWidget", provider: PetProvider()) { entry in
+        StaticConfiguration(kind: kind, provider: PetProvider()) { entry in
             PetWidgetEntryView(entry: entry)
+                .containerBackground(for: .widget) {
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.13, green: 0.14, blue: 0.18),
+                            Color(red: 0.19, green: 0.16, blue: 0.22)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
         }
-        .configurationDisplayName("宠物")
-        .description("iPad 主屏幕上的宠物，可以直接喂食、摸头、玩耍。")
+        .configurationDisplayName("宠物主组件")
+        .description("iPad 最大尺寸组件：看宠物状态，喂食 / 抚摸 / 玩耍 / 聊天。")
         .supportedFamilies([.systemExtraLarge])
     }
 }
 
+// MARK: - 组件内容
+
 private struct PetWidgetEntryView: View {
 
-    @Environment(\.widgetFamily) private var family
     let entry: PetEntry
 
     private var state: PetState { entry.state }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 18) {
-            petSection
-            infoSection
+        HStack(spacing: 22) {
+            petSide
+            infoSide
         }
-        .padding(22)
+        .padding(10)
         .widgetURL(URL(string: "petwidget://chat"))
-        .containerBackground(for: .widget) {
-            LinearGradient(colors: [Color(red: 0.14, green: 0.12, blue: 0.22),
-                                    Color(red: 0.26, green: 0.18, blue: 0.28)],
-                           startPoint: .topLeading,
-                           endPoint: .bottomTrailing)
-        }
     }
 
-    private var petSection: some View {
+    // 左：宠物形象，点击整块区域 deep link 打开聊天
+    private var petSide: some View {
         Link(destination: URL(string: "petwidget://chat")!) {
             VStack(spacing: 10) {
-                PetFaceView(expression: state.expression, motion: state.motion)
+                PetFaceView(expression: state.expression)
                     .frame(width: 190, height: 190)
 
-                Text("\(state.expression.emoji) \(state.expression.title)")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
+                HStack(spacing: 8) {
+                    Text("\(state.expression.emoji) \(state.expression.title)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
 
-                Label(state.motion.title, systemImage: state.motion.icon)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.75))
+                    HStack(spacing: 3) {
+                        Image(systemName: state.motion.icon)
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(state.motion.title)
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.55))
+                }
             }
         }
     }
 
-    private var infoSection: some View {
+    // 右：数值 + 文案 + 四个按钮
+    private var infoSide: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Image(systemName: "pawprint.fill")
-                    .font(.system(size: 13, weight: .semibold))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("我的宠物")
-                    .font(.system(size: 15, weight: .semibold))
-                Spacer(minLength: 4)
-                Text(state.lastUpdated, style: .relative)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                Text(state.lastUpdated.formatted(.dateTime.hour().minute()))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.35))
             }
-            .foregroundStyle(.white)
 
-            Text(state.shortMessage)
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.82))
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(spacing: 8) {
+            VStack(spacing: 9) {
                 PetBar(title: "饥饿", systemImage: "fork.knife", value: state.hunger, tint: .orange)
                 PetBar(title: "心情", systemImage: "face.smiling", value: state.mood, tint: .pink)
                 PetBar(title: "亲密度", systemImage: "heart.fill", value: state.intimacy, tint: .red)
@@ -110,40 +117,42 @@ private struct PetWidgetEntryView: View {
             }
             .tint(.white)
 
+            Text(state.shortMessage)
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.75))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
             Spacer(minLength: 0)
 
             HStack(spacing: 8) {
-                actionButton(intent: FeedWidgetIntent(), title: "喂食", icon: "fork.knife")
-                actionButton(intent: PetWidgetIntent(), title: "抚摸", icon: "hand.tap.fill")
-                actionButton(intent: PlayWidgetIntent(), title: "玩耍", icon: "gamecontroller.fill")
-                actionButton(intent: OpenChatIntent(), title: "聊天", icon: "bubble.left.fill")
+                actionButton(title: "喂食", icon: "fork.knife", intent: FeedWidgetIntent())
+                actionButton(title: "抚摸", icon: "hand.tap.fill", intent: PetWidgetIntent())
+                actionButton(title: "玩耍", icon: "gamecontroller.fill", intent: PlayWidgetIntent())
+                actionButton(title: "聊天", icon: "bubble.left.fill", intent: OpenChatIntent())
             }
         }
     }
 
-    private func actionButton<I: AppIntent>(intent: I, title: String, icon: String) -> some View {
+    private func actionButton<I: AppIntent>(title: String, icon: String, intent: I) -> some View {
         Button(intent: intent) {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
             }
             .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 8)
             .padding(.vertical, 7)
-            .padding(.horizontal, 10)
             .frame(maxWidth: .infinity)
-            .background(Capsule().fill(Color.white.opacity(0.16)))
-            .overlay(Capsule().stroke(Color.white.opacity(0.20), lineWidth: 1))
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.16))
+            )
         }
         .buttonStyle(.plain)
     }
-}
-
-#Preview(as: .systemExtraLarge) {
-    PetHomeWidget()
-} timeline: {
-    PetEntry(date: Date(), state: PetState(hunger: 42, mood: 78, intimacy: 55, energy: 30,
-                                           expression: .happy, motion: .petted,
-                                           lastUpdated: Date(), shortMessage: "呼噜呼噜…再摸摸。"))
 }
